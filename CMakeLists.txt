@@ -15,8 +15,10 @@ add_library(indexra_core
     src/query_processor.cpp
     src/ranking_engine.cpp
     src/semantic_index.cpp
+    src/embedder.cpp
     src/trie.cpp
 )
+target_compile_definitions(indexra_core PRIVATE INDEXRA_EMBED_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/scripts/onnx_embed.py")
 
 # Executable
 add_executable(indexra src/main.cpp)
