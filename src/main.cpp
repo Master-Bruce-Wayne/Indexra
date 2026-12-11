@@ -1,6 +1,8 @@
+#include <algorithm>
 #include <chrono>
 #include <iomanip>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -23,6 +25,53 @@ const std::string YELLOW = "\033[33m";
 const std::string RED = "\033[31m";
 const std::string MAGENTA = "\033[35m";
 } // namespace Color
+
+namespace {
+constexpr int AND_BOOST = 10;
+constexpr int CANDIDATE_LIMIT = 15;
+constexpr int DISPLAY_LIMIT = 5;
+using SearchResults = std::vector<std::pair<int, double>>;
+
+// Give documents containing every query term an additional frequency boost.
+SearchResults searchLexical(const std::vector<std::string> &queryTokens,
+                            const InvertedIndex &index,
+                            QueryProcessor &processor, RankingEngine &ranker) {
+  std::vector<std::unordered_map<int, int>> postingLists;
+  for (const auto &token : queryTokens)
+    postingLists.push_back(index.search(token));
+
+  const auto andResult = processor.processAndQuery(postingLists);
+  auto blended = processor.processOrQuery(postingLists);
+  for (const auto &[docId, frequency] : andResult)
+    blended[docId] += frequency * AND_BOOST;
+
+  if (blended.empty())
+    return {};
+  // The current scorer uses the number of candidates as one query-wide IDF.
+  return ranker.rankTFIDF(blended, index.getTotalDocuments(),
+                          static_cast<int>(blended.size()), CANDIDATE_LIMIT);
+}
+
+void printResults(const std::string &label, const SearchResults &ranked,
+                  const std::vector<std::string> &docs, double micros) {
+  const auto shown = std::min(ranked.size(), static_cast<size_t>(DISPLAY_LIMIT));
+  std::cout << "\n" << Color::GREEN << " [" << label << ": " << shown
+            << " results found in " << micros << " us]\n" << Color::RESET;
+  std::cout << std::string(60, '-') << "\n";
+  std::cout << std::setw(6) << "Rank" << std::setw(6) << "DocID"
+            << std::setw(12) << "Score" << "  Snippet\n";
+  std::cout << std::string(60, '-') << "\n";
+
+  for (size_t i = 0; i < shown; ++i) {
+    const auto &[docId, score] = ranked[i];
+    std::cout << std::setw(6) << i + 1 << std::setw(6) << docId
+              << std::setw(12) << std::fixed << std::setprecision(4) << score
+              << "  " << Color::BOLD << docs[docId].substr(0, 45) << "..."
+              << Color::RESET << "\n";
+  }
+  std::cout << "\n";
+}
+} // namespace
 
 void printBanner() {
   std::cout << Color::CYAN << Color::BOLD << R"(
@@ -75,6 +124,7 @@ int main() {
             << "Booting Indexra and ingesting corpus...\n";
 
   auto start_index = std::chrono::high_resolution_clock::now();
+  // Autocomplete needs complete surface words; retrieval uses stemmed words.
   for (size_t docId = 0; docId < docs.size(); ++docId) {
     auto rawTokens = tokenizer.tokenize(docs[docId], false);
     for (const auto &token : rawTokens)
@@ -91,6 +141,8 @@ int main() {
     semanticReady = false;
     std::cerr << "[WARNING] Semantic search unavailable: " << e.what() << "\n";
   }
+  if (semanticReady)
+    mode = "hybrid";
   auto end_index = std::chrono::high_resolution_clock::now();
   std::chrono::duration<double, std::milli> index_time =
       end_index - start_index;
@@ -101,9 +153,9 @@ int main() {
             << Color::RESET;
 
   printBanner();
+  std::cout << " Search mode: " << mode << "\n\n";
 
   std::string input;
-  const int AND_BOOST = 10;
 
   while (true) {
     std::cout << Color::CYAN << "indexra> " << Color::RESET;
@@ -150,67 +202,30 @@ int main() {
     if (queryTokens.empty())
       continue;
 
-    std::vector<std::unordered_map<int, int>> postingLists;
-    for (const auto &token : queryTokens) {
-      postingLists.push_back(index.search(token));
-    }
-
-    auto andResult = processor.processAndQuery(postingLists);
-    auto orResult = processor.processOrQuery(postingLists);
-
-    std::unordered_map<int, int> blended = orResult;
-    for (const auto &[docId, score] : andResult) {
-      blended[docId] += score * AND_BOOST;
-    }
-
-    std::vector<std::pair<int, double>> lexical;
-    if (!blended.empty())
-      lexical = ranker.rankTFIDF(blended, index.getTotalDocuments(), static_cast<int>(blended.size()), 15);
+    auto lexical = searchLexical(queryTokens, index, processor, ranker);
     auto lexicalEnd = std::chrono::high_resolution_clock::now();
     std::vector<std::pair<int, double>> semantic;
     if (compare || mode != "lexical") {
       try {
         auto vectors = embedder.embed({query});
-        semantic = semanticIndex.search(vectors.at(0), 15);
+        semantic = semanticIndex.search(vectors.at(0), CANDIDATE_LIMIT);
       } catch (const std::exception &e) {
         std::cerr << "Semantic query failed: " << e.what() << "\n";
         continue;
       }
     }
     auto semanticEnd = std::chrono::high_resolution_clock::now();
-    auto hybrid = ranker.fuseRRF(lexical, semantic, 5);
+    auto hybrid = ranker.fuseRRF(lexical, semantic, DISPLAY_LIMIT);
 
     auto end_query = std::chrono::high_resolution_clock::now();
-    auto printResults = [&](const std::string &label, std::vector<std::pair<int, double>> ranked, double micros) {
-    if (ranked.size() > 5) ranked.resize(5);
-
-    std::cout << "\n"
-              << Color::GREEN << " [" << label << ": " << ranked.size() << " results found in "
-              << micros << " µs]\n"
-              << Color::RESET;
-
-    std::cout << std::string(60, '-') << "\n";
-    std::cout << std::setw(6) << "Rank" << std::setw(6) << "DocID"
-              << std::setw(12) << "Score" << "  Snippet\n";
-    std::cout << std::string(60, '-') << "\n";
-
-    int r = 1;
-    for (const auto &[docId, score] : ranked) {
-      std::cout << std::setw(6) << r++ << std::setw(6) << docId << std::setw(12)
-                << std::fixed << std::setprecision(4) << score << "  "
-                << Color::BOLD << docs[docId].substr(0, 45) << "..."
-                << Color::RESET << "\n";
-    }
-    std::cout << "\n";
-    };
     auto elapsed = [](auto from, auto to) { return std::chrono::duration<double, std::micro>(to - from).count(); };
     if (compare) {
-      printResults("lexical", lexical, elapsed(start_query, lexicalEnd));
-      printResults("semantic", semantic, elapsed(lexicalEnd, semanticEnd));
-      printResults("hybrid", hybrid, elapsed(start_query, end_query));
-    } else if (mode == "lexical") printResults(mode, lexical, elapsed(start_query, lexicalEnd));
-    else if (mode == "semantic") printResults(mode, semantic, elapsed(lexicalEnd, semanticEnd));
-    else printResults(mode, hybrid, elapsed(start_query, end_query));
+      printResults("lexical", lexical, docs, elapsed(start_query, lexicalEnd));
+      printResults("semantic", semantic, docs, elapsed(lexicalEnd, semanticEnd));
+      printResults("hybrid", hybrid, docs, elapsed(start_query, end_query));
+    } else if (mode == "lexical") printResults(mode, lexical, docs, elapsed(start_query, lexicalEnd));
+    else if (mode == "semantic") printResults(mode, semantic, docs, elapsed(lexicalEnd, semanticEnd));
+    else printResults(mode, hybrid, docs, elapsed(start_query, end_query));
   }
 
   std::cout << Color::YELLOW << "Shutting down Indexra.\n" << Color::RESET;

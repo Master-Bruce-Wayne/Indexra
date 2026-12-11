@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Standard](https://img.shields.io/badge/Architecture-Modular-success.svg)](#-system-architecture)
 
-**Indexra** is a high-performance, from-scratch search engine core written in modern **C++23**. It demonstrates the fundamental mechanics that power production search engines and information retrieval systems—including **lexical tokenization**, **inverted index construction**, **boolean query resolution (AND/OR)**, **hybrid TF-IDF relevance ranking**, and **trie-based autocomplete**—all accessible via an interactive, colored terminal interface.
+**Indexra** is a C++23 search engine core with stemmed lexical search, ONNX-based semantic search, reciprocal rank fusion (RRF), and trie autocomplete. Its interactive CLI searches a built-in corpus of 15 documents. Semantic search uses a local Python helper and the pretrained all-MiniLM-L6-v2 model.
 
 ---
 
@@ -22,6 +22,8 @@
   - [3. Boolean Query Processor](#3-boolean-query-processor)
   - [4. TF-IDF Ranking Engine & Top-K Selection](#4-tf-idf-ranking-engine--top-k-selection)
   - [5. Trie Autocomplete](#5-trie-autocomplete)
+  - [6. Semantic Search](#6-semantic-search)
+  - [7. Hybrid Search with RRF](#7-hybrid-search-with-rrf)
 - [Algorithmic Complexity](#-algorithmic-complexity)
 - [Project Structure](#-project-structure)
 - [CLI Walkthrough & Sample Output](#-cli-walkthrough--sample-output)
@@ -54,20 +56,30 @@ flowchart TB
         RE["Ranking Engine<br/><code>src/ranking_engine.cpp</code><br/><i>TF-IDF Scoring & Min-Heap Top-K Selection</i>"]
     end
 
+    STEM["Porter-family stemmer"]
+    EMB["Python helper: tokenizer + ONNX Runtime<br/>all-MiniLM-L6-v2"]
+    VEC["Semantic index: normalized vectors<br/>and cosine similarity"]
+    RRF["Reciprocal Rank Fusion"]
+
     %% Ingestion Connections
     CLI -->|"1. Raw Corpus Documents"| TOK
-    TOK -->|"2. Document Tokens"| INV
-    TOK -->|"2. Document Tokens"| TRIE
+    TOK -->|"Stemmed document tokens"| STEM --> INV
+    TOK -->|"Unstemmed surface tokens"| TRIE
 
     %% Query Connections
     CLI -->|"Autocomplete Request (/auto &lt;prefix&gt;)"| TRIE
     TRIE -->|"Word Suggestions"| CLI
 
     CLI -->|"Search Query String"| TOK
-    TOK -->|"Query Tokens"| INV
+    TOK -->|"Stemmed query tokens"| STEM
     INV -->|"Per-Token Postings Lists"| QP
     QP -->|"Blended & Boosted Postings"| RE
     RE -->|"Ranked Top-K Search Results"| CLI
+    CLI -->|"Raw document or query text"| EMB --> VEC
+    VEC -->|"Semantic results"| CLI
+    RE -->|"Lexical candidates"| RRF
+    VEC -->|"Semantic candidates"| RRF
+    RRF -->|"Hybrid results"| CLI
 
     classDef client fill:#e1f5fe,stroke:#0288d1,stroke-width:2px;
     classDef preprocess fill:#fff3e0,stroke:#f57c00,stroke-width:2px;
@@ -96,19 +108,25 @@ sequenceDiagram
     participant Trie as Trie
     participant QP as Query Processor
     participant Rank as Ranking Engine
+    participant Helper as ONNX helper
+    participant Vec as Semantic index
 
     Note over User, Trie: Phase 1: Corpus Ingestion & Bootstrapping
-    CLI->>Tok: tokenize(document_text)
-    Tok-->>CLI: tokens [word1, word2, ...]
-    CLI->>Index: addDocument(docId, tokens)
+    CLI->>Tok: tokenize(document_text, stemming disabled)
+    Tok-->>CLI: surface tokens
+    CLI->>Trie: insert surface tokens
+    CLI->>Tok: tokenize(document_text, stemming enabled)
+    Tok-->>CLI: stemmed tokens
+    CLI->>Index: addDocument(docId, stemmed tokens)
     Note right of Index: Maps word -> {docId: freq}
-    CLI->>Trie: insert(token) for all tokens
-    Note right of Trie: Builds prefix search tree
+    CLI->>Helper: embed raw documents as a batch
+    Helper-->>CLI: 384-dimensional vectors
+    CLI->>Vec: normalize and store document vectors
 
     Note over User, Rank: Phase 2: Interactive Query Processing
     User->>CLI: query ("data structures")
-    CLI->>Tok: tokenize(query)
-    Tok-->>CLI: queryTokens ["data", "structures"]
+    CLI->>Tok: tokenize and stem query
+    Tok-->>CLI: stemmed query tokens
     loop For each token
         CLI->>Index: search(token)
         Index-->>CLI: postings {docId: term_freq}
@@ -118,10 +136,19 @@ sequenceDiagram
     CLI->>QP: processOrQuery(postingsLists)
     QP-->>CLI: orResults {docId: combined_freq}
     Note over CLI: Blend results: OR_score + (AND_BOOST * AND_score)
-    CLI->>Rank: rankTFIDF(blendedPostings, totalDocs, docsWithWord, k=5)
-    Note right of Rank: Score = (1 + ln(TF)) * ln(1 + N/DF)<br/>Top-K via Min-Heap O(N log k)
-    Rank-->>CLI: Top-K Vector of {docId, score}
-    CLI-->>User: Formatted, ranked results table with execution latency
+    CLI->>Rank: rank lexical candidates (up to 15)
+    Rank-->>CLI: ranked lexical results
+    opt Semantic, hybrid or compare mode
+        CLI->>Helper: embed raw query
+        Helper-->>CLI: query vector
+        CLI->>Vec: cosine search (up to 15)
+        Vec-->>CLI: ranked semantic results
+    end
+    opt Hybrid or compare mode
+        CLI->>Rank: fuse lexical and semantic ranks with RRF
+        Rank-->>CLI: top 5 fused results
+    end
+    CLI-->>User: Results and execution timing
 ```
 
 ---
@@ -158,6 +185,8 @@ surface forms, preserving useful suggestions such as `algorithmic` and
 `algorithms`; `/auto Alg` is normalized before lookup for case-insensitive
 matching.
 
+This is a Porter-family implementation, not a claim of exact Snowball Porter2 conformance.
+
 ---
 
 ### 2. Inverted Index Construction
@@ -175,12 +204,12 @@ flowchart LR
     subgraph InvertedIndex["Inverted Index Structure"]
         direction TB
         subgraph Terms["Dictionary (Terms)"]
-            T1["'algorithms'"]
+            T1["'algorithm'"]
             T2["'data'"]
-            T3["'structures'"]
+            T3["'structur'"]
         end
 
-        subgraph Postings1["Postings List: 'algorithms'"]
+        subgraph Postings1["Postings List: 'algorithm'"]
             P1A["Doc 0: freq = 1"]
             P1B["Doc 2: freq = 1"]
             P1C["Doc 12: freq = 1"]
@@ -193,7 +222,7 @@ flowchart LR
             P2D["Doc 12: freq = 1"]
         end
 
-        subgraph Postings3["Postings List: 'structures'"]
+        subgraph Postings3["Postings List: 'structur'"]
             P3A["Doc 0: freq = 1"]
             P3B["Doc 1: freq = 1"]
             P3C["Doc 7: freq = 1"]
@@ -229,7 +258,7 @@ flowchart TD
         OR_OUT["OR Result<br/>{Doc0: 3, Doc1: 1, Doc2: 3, Doc3: 3}"]
     end
 
-    subgraph Blending["Hybrid Blending & Boosting"]
+    subgraph Blending["Lexical Blending & Boosting"]
         BLEND["Blended Score Calculation<br/><code>Score = OR_Freq + (AND_BOOST * AND_Freq)</code><br/><i>(AND_BOOST = 10)</i>"]
         BLEND_OUT["Blended Candidate Postings<br/>{Doc0: 33, Doc1: 1, Doc2: 3, Doc3: 33}"]
     end
@@ -249,7 +278,7 @@ flowchart TD
 
 - **AND Queries:** Computes the set intersection across all query term postings lists. If any term has zero matches or the intermediate intersection becomes empty, evaluation terminates early.
 - **OR Queries:** Computes the set union, aggregating term occurrences across documents to ensure maximum recall.
-- **Hybrid Blending with Priority Boosting:** Documents that satisfy all terms (AND match) receive a **10x boost** over documents containing only partial terms (OR matches):
+- **Lexical blending with priority boosting:** The AND frequency is multiplied by 10 and added to the OR frequency:
 
 $$\text{BlendedScore}(d) = \text{Freq}_{\text{OR}}(d) + \Big( 10 \times \text{Freq}_{\text{AND}}(d) \Big)$$
 
@@ -257,25 +286,25 @@ $$\text{BlendedScore}(d) = \text{Freq}_{\text{OR}}(d) + \Big( 10 \times \text{Fr
 
 ### 4. TF-IDF Ranking Engine & Top-K Selection
 
-Documents matching query terms are ranked using a combination of **Term Frequency (TF)**, **Inverse Document Frequency (IDF)**, and **Heap-based selection**.
+Documents matching query terms are ranked using a TF-IDF-style calculation and heap-based selection. The input frequency is the blended AND/OR frequency above. The same IDF is applied to every candidate for a query: its denominator is the number of blended candidate documents, not a separate document frequency for each term. Consequently this is not a conventional sum of per-term TF-IDF scores.
 
 #### Mathematical Formulation
 
 1. **Log-Normalized Term Frequency:**
    Diminishes the dominance of repetitive keywords within long documents:
 
-   $$\text{TF}(t, d) = 1.0 + \ln(\text{rawTF}(t, d))$$
+   $$\text{TF}(d) = 1.0 + \ln(\text{blended}(d))$$
 
 2. **Smoothed Inverse Document Frequency:**
    Penalizes words that appear across all documents while rewarding discriminative terms:
 
-   $$\text{IDF}(t, D) = \ln\left(1.0 + \frac{N}{|d \in D : t \in d|}\right)$$
+   $$\text{IDF}(D) = \ln\left(1.0 + \frac{N}{|\text{candidates}|}\right)$$
 
-   Where $N$ is the total corpus size and $|d \in D : t \in d|$ is the document frequency ($DF$).
+   Where $N$ is the total corpus size and $|\text{candidates}|$ is the number of blended matches for the query.
 
 3. **Composite Document Score:**
 
-   $$\text{Score}(d) = \text{TF}(t, d) \times \text{IDF}(t, D)$$
+   $$\text{Score}(d) = \text{TF}(d) \times \text{IDF}(D)$$
 
 #### Min-Heap Top-K Selection
 
@@ -332,6 +361,40 @@ flowchart TD
 
 ---
 
+### 6. Semantic Search
+
+The semantic leg embeds **raw text**, independently of the lexical stemmer. The Python helper loads the model tokenizer, truncates to 256 tokens, pads the batch, runs all-MiniLM-L6-v2 with ONNX Runtime on CPU, and applies attention-mask mean pooling to produce 384-dimensional vectors.
+
+```mermaid
+flowchart LR
+    TEXT["Raw document or query"] --> TOKEN["Model tokenizer<br/>truncate and pad"]
+    TOKEN --> ONNX["ONNX Runtime CPU<br/>all-MiniLM-L6-v2"]
+    ONNX --> POOL["Attention-mask mean pooling"]
+    POOL --> VECTOR["384-dimensional vector"]
+    VECTOR --> NORM["L2 normalization"]
+    NORM --> SEARCH["Dot product against document vectors"]
+    SEARCH --> SORT["Sort by cosine similarity"]
+```
+
+The semantic index normalizes document vectors on insertion and normalizes query vectors before search. It computes a dot product against every stored document, sorts the results by descending cosine similarity, and uses document ID to break ties. Empty, zero, non-finite, or mismatched vectors are rejected.
+
+### 7. Hybrid Search with RRF
+
+Hybrid mode combines up to 15 lexical and 15 semantic candidates using their **rank positions**, so their raw scores do not need to share a scale. For each list in which a document appears, it contributes $1 / (60 + \text{rank})$, with ranks starting at 1. The fused scores are sorted descending, ties use ascending document ID, and the CLI displays up to five results.
+
+```mermaid
+flowchart LR
+    Q["Query"] --> L["Stemmed lexical ranking<br/>up to 15 candidates"]
+    Q --> S["Semantic cosine ranking<br/>up to 15 candidates"]
+    L --> F["RRF: sum 1 / (60 + rank)"]
+    S --> F
+    F --> R["Sort fused scores<br/>display top 5"]
+```
+
+The helper is started once for the startup document batch and again for each semantic query. It reloads the model each time, so semantic query timings include process and model startup. In lexical mode, query embedding is skipped. Semantic mode still computes lexical candidates before displaying semantic results. `/compare` prints the three tables sequentially and does not change the active mode.
+
+---
+
 ## 📊 Algorithmic Complexity
 
 | Component | Operation | Time Complexity | Space Complexity |
@@ -342,6 +405,8 @@ flowchart TD
 | **Query Processor** | AND Intersection | $O(\min(P_1, P_2, \dots))$ with early exit | $O(\min(P_1, P_2, \dots))$ |
 | **Query Processor** | OR Union | $O(\sum P_i)$ over all term postings | $O(\sum P_i)$ unique matching docs |
 | **Ranking Engine** | Top-K Selection | $O(N \log K)$ ($N$ candidates, heap size $K$) | $O(K)$ heap space |
+| **Semantic Index** | Cosine scan and sort | $O(Dm + D \log D)$ for $D$ documents and $m$ dimensions, excluding inference | $O(Dm)$ stored vectors; $O(D)$ results |
+| **RRF** | Accumulate and sort | $O(L + S + U \log U)$ for list sizes $L$, $S$ and $U$ unique candidates | $O(U)$ |
 | **Trie** | Word insertion | $O(W)$ where $W$ = word length | $O(W \times |\Sigma|)$ |
 | **Trie** | Prefix Autocomplete | $O(L + M)$ ($L$ = prefix len, $M$ = subtree nodes) | $O(S)$ where $S$ = suggestions size |
 
@@ -354,12 +419,18 @@ Indexra/
 ├── CMakeLists.txt              # CMake build configuration (C++23)
 ├── .gitignore                  # Git ignore rules for build artifacts
 ├── README.md                   # Project documentation and architecture guide
+├── requirements-semantic.txt   # Python dependencies for the ONNX helper
+├── scripts/onnx_embed.py       # Model tokenizer, ONNX inference & pooling
+├── tests/                      # Unit tests and opt-in model integration test
 └── src/
     ├── main.cpp                # Interactive REPL CLI and system pipeline orchestrator
     ├── tokenizer.h / .cpp      # String parsing, punctuation filtering & case normalization
+    ├── stemmer.h / .cpp        # English Porter-family stemming
     ├── inverted_index.h / .cpp # Postings list management and document mapping
     ├── query_processor.h / .cpp# Boolean logic evaluator (AND intersection & OR union)
-    ├── ranking_engine.h / .cpp # TF-IDF calculation and Min-Heap Top-K ranking
+    ├── ranking_engine.h / .cpp # TF-IDF-style ranking and RRF
+    ├── embedder.h / .cpp       # Invokes Python ONNX helper
+    ├── semantic_index.h / .cpp # Normalized vectors and cosine retrieval
     └── trie.h / .cpp           # Prefix tree data structure for autocomplete
 ```
 
@@ -368,6 +439,8 @@ Indexra/
 ## 🖥️ CLI Walkthrough & Sample Output
 
 ### Booting & Ingestion
+
+Illustrative output; startup time includes the document embedding batch when semantic dependencies are available.
 ```text
 [SYSTEM] Booting Indexra and ingesting corpus...
 [OK] Indexed 15 documents in 1.42 ms
@@ -381,22 +454,27 @@ Indexra/
  High-Performance Search Engine Core (C++23)
  Type your query, or type '/exit' to quit.
  Type '/auto <prefix>' for autocomplete demo.
+ Use /mode lexical|semantic|hybrid or /compare <query>.
 ==================================================
 ```
 
 ### Search Query Execution
-```text
-indexra> data structures
 
- [5 results found in 18.4 µs]
-------------------------------------------------------------
+The following is an illustrative session; timings and scores vary by query and machine:
+```text
+indexra> /mode lexical
+indexra> tree
+ [lexical: 2 results found in ... us]
   Rank DocID       Score  Snippet
-------------------------------------------------------------
-     1     0     32.7831  Data Structures and Algorithms form the core o...
-     2    12     32.7831  algorithms and data structures are essential f...
-     3     1     32.7831  advanced data structures like Segment trees an...
-     4     7     32.7831  binary search trees heaps and tries are fundam...
-     5     4     16.3916  competitive programming requires strong data s...
+     1     1      8.7551  advanced data structures like Segment trees a...
+     2     7      7.2717  binary search trees heaps and tries are funda...
+
+indexra> /mode semantic
+indexra> machine learning
+indexra> /mode hybrid
+indexra> tree
+indexra> /compare tree
+indexra> /mode lexical
 ```
 
 ### Prefix Autocomplete
@@ -416,6 +494,19 @@ indexra> /auto dat
 
 ## ▶️ Build & Run
 
+### Quick start on Windows
+
+From PowerShell in the project directory, with a C++23-capable `g++` on your
+PATH, build and start Indexra with one command:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run.ps1
+```
+
+To build without starting the CLI, add `-BuildOnly`. For semantic and hybrid
+search, complete the one-time model setup below. If the model is unavailable,
+Indexra still starts in lexical mode.
+
 ### Semantic and hybrid search
 
 Install Python 3 and the dependencies in `requirements-semantic.txt`, then
@@ -427,7 +518,8 @@ python -c "from huggingface_hub import snapshot_download; snapshot_download('sen
 ```
 
 Alternatively, set `INDEXRA_MODEL_DIR` to a directory containing
-`tokenizer.json` and `onnx/model.onnx`. The engine starts in lexical mode;
+`tokenizer.json` and `onnx/model.onnx`. The engine starts in hybrid mode when
+the semantic model is available, and falls back to lexical mode otherwise;
 use `/mode semantic` or `/mode hybrid`, and `/compare <query>` to display
 the three rankings and timings. Hybrid search fuses up to 15 candidates from
 each leg with reciprocal rank fusion. Autocomplete remains unstemmed.
@@ -453,6 +545,9 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 # Build the executable
 cmake --build build --config Release
 
+# Run unit tests
+ctest --test-dir build -C Release --output-on-failure
+
 # Run Indexra
 ./build/indexra          # On Linux / macOS
 ./build/Release/indexra  # On Windows (MSVC)
@@ -473,6 +568,7 @@ cd .. && ./indexra
 
 ## 🚀 Future Enhancements
 
+- [ ] **Persistent ONNX inference:** Keep the helper and model loaded between queries to reduce startup latency.
 - [ ] **BM25 Relevance Scoring:** Implement Okapi BM25 ranking with document length normalization ($k_1$, $b$ parameters).
 - [ ] **Positional Indexing:** Track term positions within documents to enable exact phrase queries (`"quick brown fox"`) and proximity searching.
 - [ ] **Persistence Layer:** Serialize and deserialize inverted index and trie structures to disk using memory-mapped files or protocol buffers.
