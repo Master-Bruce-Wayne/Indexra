@@ -462,8 +462,9 @@ Illustrative output; startup time includes the document embedding batch when sem
 
 The following is an illustrative session; timings and scores vary by query and machine:
 ```text
+indexra> /mode lexical
 indexra> tree
- [lexical: 2 results found in ... µs]
+ [lexical: 2 results found in ... us]
   Rank DocID       Score  Snippet
      1     1      8.7551  advanced data structures like Segment trees a...
      2     7      7.2717  binary search trees heaps and tries are funda...
@@ -504,7 +505,8 @@ python -c "from huggingface_hub import snapshot_download; snapshot_download('sen
 ```
 
 Alternatively, set `INDEXRA_MODEL_DIR` to a directory containing
-`tokenizer.json` and `onnx/model.onnx`. The engine starts in lexical mode;
+`tokenizer.json` and `onnx/model.onnx`. The engine starts in hybrid mode when
+the semantic model is available, and falls back to lexical mode otherwise;
 use `/mode semantic` or `/mode hybrid`, and `/compare <query>` to display
 the three rankings and timings. Hybrid search fuses up to 15 candidates from
 each leg with reciprocal rank fusion. Autocomplete remains unstemmed.

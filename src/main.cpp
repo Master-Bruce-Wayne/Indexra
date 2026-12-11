@@ -91,6 +91,8 @@ int main() {
     semanticReady = false;
     std::cerr << "[WARNING] Semantic search unavailable: " << e.what() << "\n";
   }
+  if (semanticReady)
+    mode = "hybrid";
   auto end_index = std::chrono::high_resolution_clock::now();
   std::chrono::duration<double, std::milli> index_time =
       end_index - start_index;
@@ -101,6 +103,7 @@ int main() {
             << Color::RESET;
 
   printBanner();
+  std::cout << " Search mode: " << mode << "\n\n";
 
   std::string input;
   const int AND_BOOST = 10;
@@ -186,7 +189,7 @@ int main() {
 
     std::cout << "\n"
               << Color::GREEN << " [" << label << ": " << ranked.size() << " results found in "
-              << micros << " µs]\n"
+              << micros << " us]\n"
               << Color::RESET;
 
     std::cout << std::string(60, '-') << "\n";
