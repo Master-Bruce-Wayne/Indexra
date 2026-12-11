@@ -14,6 +14,7 @@ add_library(indexra_core
     src/inverted_index.cpp
     src/query_processor.cpp
     src/ranking_engine.cpp
+    src/semantic_index.cpp
     src/trie.cpp
 )
 
@@ -28,4 +29,7 @@ if(BUILD_TESTING)
     add_executable(rrf_tests tests/rrf_tests.cpp)
     target_link_libraries(rrf_tests PRIVATE indexra_core)
     add_test(NAME rrf_tests COMMAND rrf_tests)
+    add_executable(semantic_index_tests tests/semantic_index_tests.cpp)
+    target_link_libraries(semantic_index_tests PRIVATE indexra_core)
+    add_test(NAME semantic_index_tests COMMAND semantic_index_tests)
 endif()
