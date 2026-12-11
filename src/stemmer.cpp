@@ -20,6 +20,7 @@ bool hasVowel(const std::string &word, std::size_t end) {
   return false;
 }
 
+// Porter measure: count vowel-to-consonant transitions in the stem prefix.
 int measure(const std::string &word, std::size_t end) {
   int m = 0;
   bool previousWasVowel = false;
@@ -57,6 +58,7 @@ bool replaceSuffix(std::string &word, std::string_view suffix,
   return true;
 }
 
+// Steps 1a-1c handle plurals, verb endings and terminal y.
 void step1a(std::string &word) {
   if (word.ends_with("sses")) word.replace(word.size() - 4, 4, "ss");
   else if (word.ends_with("ies")) word.replace(word.size() - 3, 3, "i");
@@ -83,6 +85,7 @@ void step1c(std::string &word) {
     word.back() = 'i';
 }
 
+// Steps 2-4 reduce derivational suffixes when the stem is long enough.
 void step2(std::string &word) {
   constexpr std::array<std::pair<std::string_view, std::string_view>, 20> rules{{
       {"ational", "ate"}, {"tional", "tion"}, {"enci", "ence"}, {"anci", "ance"},
@@ -119,6 +122,7 @@ void step4(std::string &word) {
   }
 }
 
+// Step 5 removes a final e or doubled l when the measure permits it.
 void step5(std::string &word) {
   if (word.ends_with('e')) {
     const std::size_t stemEnd = word.size() - 1;

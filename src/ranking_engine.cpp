@@ -10,6 +10,8 @@ std::vector<std::pair<int, double>> RankingEngine::fuseRRF(
     int k, int rrfK) const {
   if (k <= 0 || rrfK < 0) return {};
   std::unordered_map<int, double> scores;
+  // RRF combines positions, not raw scores, because lexical and cosine scores
+  // are on different scales. A document contributes at most once per list.
   auto accumulate = [&](const auto &results) {
     std::unordered_set<int> seen;
     for (std::size_t i = 0; i < results.size(); ++i)
@@ -61,6 +63,8 @@ std::vector<std::pair<int, double>> RankingEngine::rankTFIDF(
     int docsWithWord,
     int k)
 {
+  // docsWithWord is currently the total number of blended query candidates,
+  // so this is one shared IDF for the query rather than a per-term IDF.
   double idf = std::log(
       1.0 + static_cast<double>(totalDocs) / docsWithWord);
 
