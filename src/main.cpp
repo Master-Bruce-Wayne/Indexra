@@ -69,10 +69,10 @@ int main() {
 
   auto start_index = std::chrono::high_resolution_clock::now();
   for (size_t docId = 0; docId < docs.size(); ++docId) {
-    auto tokens = tokenizer.tokenize(docs[docId]);
-    index.addDocument(static_cast<int>(docId), tokens);
-    for (const auto &token : tokens)
+    auto rawTokens = tokenizer.tokenize(docs[docId], false);
+    for (const auto &token : rawTokens)
       trie.insert(token);
+    index.addDocument(static_cast<int>(docId), tokenizer.tokenize(docs[docId]));
   }
   auto end_index = std::chrono::high_resolution_clock::now();
   std::chrono::duration<double, std::milli> index_time =
@@ -97,7 +97,9 @@ int main() {
 
     if (input.substr(0, 5) == "/auto") {
       std::string prefix = input.size() > 6 ? input.substr(6) : "";
-      auto suggestions = trie.autocomplete(prefix);
+      auto prefixTokens = tokenizer.tokenize(prefix, false);
+      std::string normalizedPrefix = prefixTokens.empty() ? "" : prefixTokens.back();
+      auto suggestions = trie.autocomplete(normalizedPrefix);
       std::cout << Color::MAGENTA << " Autocomplete for '" << prefix << "':\n"
                 << Color::RESET;
       if (suggestions.empty())

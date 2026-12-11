@@ -17,6 +17,7 @@
 - [System Lifecycle & Data Flow](#-system-lifecycle--data-flow)
 - [How It Works: Component Deep-Dive](#-how-it-works-component-deep-dive)
   - [1. Tokenization & Normalization](#1-tokenization--normalization)
+  - [1.1. Stemming](#11-stemming)
   - [2. Inverted Index Construction](#2-inverted-index-construction)
   - [3. Boolean Query Processor](#3-boolean-query-processor)
   - [4. TF-IDF Ranking Engine & Top-K Selection](#4-tf-idf-ranking-engine--top-k-selection)
@@ -140,6 +141,22 @@ The `Tokenizer` converts unstructured raw strings into normalized, indexable tok
   ▼ (Alphanumeric filter + std::tolower)
 ["dynamic", "programming", "is", "a", "powerful", "algorithmic", "technique"]
 ```
+
+### 1.1. Stemming
+
+The lexical search path applies English Porter-family stemming after
+case-folding, so inflected forms share an inverted-index term:
+
+```
+"trees"       -> "tree"
+"algorithmic" -> "algorithm"
+"algorithms"  -> "algorithm"
+```
+
+Autocomplete deliberately opts out of stemming. The Trie receives normalized
+surface forms, preserving useful suggestions such as `algorithmic` and
+`algorithms`; `/auto Alg` is normalized before lookup for case-insensitive
+matching.
 
 ---
 
@@ -421,7 +438,7 @@ cmake --build build --config Release
 
 ```bash
 cd src
-g++ -std=c++23 -O3 -Wall -Wextra main.cpp tokenizer.cpp inverted_index.cpp \
+g++ -std=c++23 -O3 -Wall -Wextra main.cpp tokenizer.cpp stemmer.cpp inverted_index.cpp \
     query_processor.cpp ranking_engine.cpp trie.cpp -o indexra
 
 # Execute

@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.10)
 project(Indexra VERSION 1.1 LANGUAGES CXX)
 
+include(CTest)
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -Wall -Wextra -Wpedantic")
@@ -8,6 +10,7 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -Wall -Wextra -Wpedantic")
 # Core library
 add_library(indexra_core
     src/tokenizer.cpp
+    src/stemmer.cpp
     src/inverted_index.cpp
     src/query_processor.cpp
     src/ranking_engine.cpp
@@ -17,3 +20,9 @@ add_library(indexra_core
 # Executable
 add_executable(indexra src/main.cpp)
 target_link_libraries(indexra PRIVATE indexra_core)
+
+if(BUILD_TESTING)
+    add_executable(stemmer_tests tests/stemmer_tests.cpp)
+    target_link_libraries(stemmer_tests PRIVATE indexra_core)
+    add_test(NAME stemmer_tests COMMAND stemmer_tests)
+endif()
