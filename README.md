@@ -494,6 +494,19 @@ indexra> /auto dat
 
 ## ▶️ Build & Run
 
+### Quick start on Windows
+
+From PowerShell in the project directory, with a C++23-capable `g++` on your
+PATH, build and start Indexra with one command:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run.ps1
+```
+
+To build without starting the CLI, add `-BuildOnly`. For semantic and hybrid
+search, complete the one-time model setup below. If the model is unavailable,
+Indexra still starts in lexical mode.
+
 ### Semantic and hybrid search
 
 Install Python 3 and the dependencies in `requirements-semantic.txt`, then
