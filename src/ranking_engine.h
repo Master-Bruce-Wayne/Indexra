@@ -17,6 +17,11 @@ public:
       int totalDocs,
       int docsWithWord,
       int k);
+
+  std::vector<std::pair<int, double>> fuseRRF(
+      const std::vector<std::pair<int, double>> &lexical,
+      const std::vector<std::pair<int, double>> &semantic,
+      int k, int rrfK = 60) const;
 };
 
 #endif

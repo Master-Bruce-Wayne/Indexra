@@ -17,6 +17,7 @@
 - [System Lifecycle & Data Flow](#-system-lifecycle--data-flow)
 - [How It Works: Component Deep-Dive](#-how-it-works-component-deep-dive)
   - [1. Tokenization & Normalization](#1-tokenization--normalization)
+  - [1.1. Stemming](#11-stemming)
   - [2. Inverted Index Construction](#2-inverted-index-construction)
   - [3. Boolean Query Processor](#3-boolean-query-processor)
   - [4. TF-IDF Ranking Engine & Top-K Selection](#4-tf-idf-ranking-engine--top-k-selection)
@@ -140,6 +141,22 @@ The `Tokenizer` converts unstructured raw strings into normalized, indexable tok
   ▼ (Alphanumeric filter + std::tolower)
 ["dynamic", "programming", "is", "a", "powerful", "algorithmic", "technique"]
 ```
+
+### 1.1. Stemming
+
+The lexical search path applies English Porter-family stemming after
+case-folding, so inflected forms share an inverted-index term:
+
+```
+"trees"       -> "tree"
+"algorithmic" -> "algorithm"
+"algorithms"  -> "algorithm"
+```
+
+Autocomplete deliberately opts out of stemming. The Trie receives normalized
+surface forms, preserving useful suggestions such as `algorithmic` and
+`algorithms`; `/auto Alg` is normalized before lookup for case-insensitive
+matching.
 
 ---
 
@@ -399,6 +416,30 @@ indexra> /auto dat
 
 ## ▶️ Build & Run
 
+### Semantic and hybrid search
+
+Install Python 3 and the dependencies in `requirements-semantic.txt`, then
+download the model and tokenizer to the Hugging Face cache:
+
+```bash
+python -m pip install -r requirements-semantic.txt
+python -c "from huggingface_hub import snapshot_download; snapshot_download('sentence-transformers/all-MiniLM-L6-v2', allow_patterns=['onnx/model.onnx', 'tokenizer.json'])"
+```
+
+Alternatively, set `INDEXRA_MODEL_DIR` to a directory containing
+`tokenizer.json` and `onnx/model.onnx`. The engine starts in lexical mode;
+use `/mode semantic` or `/mode hybrid`, and `/compare <query>` to display
+the three rankings and timings. Hybrid search fuses up to 15 candidates from
+each leg with reciprocal rank fusion. Autocomplete remains unstemmed.
+
+The ONNX helper currently starts a Python process and loads the model for each
+embedding request, so semantic queries incur startup latency. Document vectors
+are calculated once per application run. If the model or dependencies are
+missing, lexical search remains available and a warning is printed.
+To run the opt-in real-model integration test from the repository root, use
+`python tests/semantic_cli_test.py build/indexra.exe` (adjust the executable
+path for your build).
+
 ### Prerequisites
 - **Compiler:** Any modern C++23 compliant compiler (e.g. GCC 13+, Clang 16+, or MSVC 2022 v19.34+)
 - **Build System:** CMake 3.10+ (optional, direct g++ compilation also supported)
@@ -421,11 +462,11 @@ cmake --build build --config Release
 
 ```bash
 cd src
-g++ -std=c++23 -O3 -Wall -Wextra main.cpp tokenizer.cpp inverted_index.cpp \
-    query_processor.cpp ranking_engine.cpp trie.cpp -o indexra
+g++ -std=c++23 -O3 -Wall -Wextra main.cpp tokenizer.cpp stemmer.cpp inverted_index.cpp \
+    query_processor.cpp ranking_engine.cpp semantic_index.cpp embedder.cpp trie.cpp -o ../indexra
 
 # Execute
-./indexra
+cd .. && ./indexra
 ```
 
 ---

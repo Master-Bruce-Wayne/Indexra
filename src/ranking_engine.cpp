@@ -2,6 +2,29 @@
 #include <queue>
 #include <cmath>
 #include <algorithm>
+#include <unordered_set>
+
+std::vector<std::pair<int, double>> RankingEngine::fuseRRF(
+    const std::vector<std::pair<int, double>> &lexical,
+    const std::vector<std::pair<int, double>> &semantic,
+    int k, int rrfK) const {
+  if (k <= 0 || rrfK < 0) return {};
+  std::unordered_map<int, double> scores;
+  auto accumulate = [&](const auto &results) {
+    std::unordered_set<int> seen;
+    for (std::size_t i = 0; i < results.size(); ++i)
+      if (seen.insert(results[i].first).second)
+        scores[results[i].first] += 1.0 / (static_cast<double>(rrfK) + i + 1.0);
+  };
+  accumulate(lexical);
+  accumulate(semantic);
+  std::vector<std::pair<int, double>> result(scores.begin(), scores.end());
+  std::sort(result.begin(), result.end(), [](const auto &a, const auto &b) {
+    return a.second == b.second ? a.first < b.first : a.second > b.second;
+  });
+  if (result.size() > static_cast<std::size_t>(k)) result.resize(k);
+  return result;
+}
 
 std::vector<std::pair<int, int>> RankingEngine::rankTF(
     const std::unordered_map<int, int> &docFreq,

@@ -10,7 +10,10 @@ private:
   bool isValidChar(char c);
 
 public:
-  std::vector<std::string> tokenize(const std::string &text);
+  // Stemming is enabled for lexical retrieval.  Callers building word-facing
+  // features (such as autocomplete) can retain normalized surface forms.
+  std::vector<std::string> tokenize(const std::string &text,
+                                    bool applyStemming = true);
 };
 
 #endif
